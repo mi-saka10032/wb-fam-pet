@@ -1,0 +1,21 @@
+# 构建产物
+target/
+dist/
+gen/
+
+# 依赖与缓存
+node_modules/
+.cargo/
+
+# 系统垃圾
+.DS_Store
+
+# 发布产物
+*.dmg
+*.msi
+*.deb
+*.AppImage
+
+# 注意：web/ 整个目录必须提交。
+# Tauri 把 frontendDist 在编译期嵌入二进制，其中 web/assets/video/*.mp4 是全部动画素材（约 6.7MB），
+# 少了它界面只剩一张海报。Windows 的 .ico 同理。
