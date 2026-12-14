@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "pet window",
+  "windows": [
+    "pet"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
