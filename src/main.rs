@@ -1,0 +1,430 @@
+// wb-fam-pet —— WorkBuddy 桌宠主进程（菜单栏看板形态）
+//
+// 交互约定（用户要求，写死）：
+//   · 左键点托盘图标 → 在图标正下方弹出看板，【常开】：失焦不收起
+//   · 再次左键点托盘图标 → 收起。这是唯一的关闭入口（外加右键菜单/面板按钮）
+//   原因：动画是持续性的，失焦自动收起会让她频繁消失又重新开场。
+//
+// Rust 只负责：托盘、窗口定位、SQLite 轮询、把快照推给前端。
+
+// Windows 发布版不带控制台窗口；否则双击 exe 会先弹一个黑框
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+mod workbuddy;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+
+const LABEL: &str = "pet";
+const TRAY_ID: &str = "wb-fam-pet";
+const WIN_W: f64 = 360.0;
+const GAP: f64 = 6.0; // 窗口顶边离菜单栏的距离（逻辑像素）
+
+struct Shared(Arc<Mutex<workbuddy::Snapshot>>);
+/// 最近一次托盘图标的位置；窗口高度变化后用它重新对齐
+struct Anchor(Mutex<Option<Rect>>);
+/// 看板是否展开。注意不能用 window.is_visible()：我们从不真正 hide 窗口（见 set_visible）
+struct Open(std::sync::atomic::AtomicBool);
+
+fn publish(app: &AppHandle, mut snap: workbuddy::Snapshot) {
+    // 镜像 auto：窗口中心在所在屏幕右半边就翻面（上游按 cx > vp.w/2 判断）
+    if let Some(win) = app.get_webview_window(LABEL) {
+        if let (Ok(pos), Ok(size), Ok(Some(mon))) = (win.outer_position(), win.outer_size(), win.current_monitor()) {
+            let cx = pos.x as f64 + size.width as f64 / 2.0;
+            let mx = mon.position().x as f64;
+            let mw = mon.size().width as f64;
+            snap.on_right = cx - mx > mw / 2.0;
+        }
+    }
+    if let Ok(mut g) = app.state::<Shared>().0.lock() {
+        *g = snap.clone();
+    }
+    let _ = app.emit("pet://state", &snap);
+}
+
+/// 托盘图标所在的屏幕。用它而不是窗口的 current_monitor：
+/// 多显示器 DPI 不同时，窗口可能还停在上一块屏上，取错缩放会让间距和平移都算歪。
+fn monitor_at(win: &WebviewWindow, px: f64, py: f64) -> Option<tauri::Monitor> {
+    let mons = win.available_monitors().ok()?;
+    mons.into_iter().find(|m| {
+        let (mp, ms) = (m.position(), m.size());
+        px >= mp.x as f64 && px < (mp.x + ms.width as i32) as f64
+            && py >= mp.y as f64 && py < (mp.y + ms.height as i32) as f64
+    })
+}
+
+/// 图标矩形的物理像素坐标 + 图标所在屏幕的缩放。
+/// rect 在 Windows 上来自 Shell_NotifyIconGetRect，macOS 上来自 NSStatusItem，
+/// 两边都是物理像素，所以 to_physical 是幂等的；scale 只用于把逻辑尺寸（GAP、外扩）换算过去。
+fn resolve(win: &WebviewWindow, rect: &Rect) -> (f64, f64, f64, f64, f64) {
+    let win_scale = win.scale_factor().unwrap_or(2.0);
+    let p = rect.position.to_physical::<f64>(win_scale);
+    let s = rect.size.to_physical::<f64>(win_scale);
+    let cx = p.x + s.width / 2.0;
+    let cy = p.y + s.height / 2.0;
+    let scale = monitor_at(win, cx, cy).map(|m| m.scale_factor()).unwrap_or(win_scale);
+    (p.x, p.y, s.width, s.height, scale)
+}
+
+/// 托盘图标在屏幕的哪条边。决定「角色贴着图标、内容跟在后面」的朝向：
+/// 顶部菜单栏 → 图标在上，角色在上、卡片在下；
+/// 底部任务栏 → 图标在下，卡片在上、角色在下；
+/// 左右竖排栏 → 角色在左右的图标一侧，卡片跟在后面。
+fn edge_of(win: &WebviewWindow, rect: &Rect) -> &'static str {
+    // 调试用：强制指定朝向（top/bottom/left/right），验证布局，不影响正常判断
+    if let Ok(v) = std::env::var("WBPET_EDGE") {
+        if ["top", "bottom", "left", "right"].contains(&v.as_str()) { return Box::leak(v.into_boxed_str()) }
+    }
+    let (px, py, sw, sh, _) = resolve(win, rect);
+    let cx = px + sw / 2.0;
+    let cy = py + sh / 2.0;
+
+    let Some(m) = monitor_at(win, cx, cy) else { return "top" };
+    // 用工作区（排除任务栏/菜单栏/Dock），否则「贴着边」的图标会被判成整屏边缘
+    let wa = m.work_area();
+    let (mx, my) = (wa.position.x as f64, wa.position.y as f64);
+    let (mw, mh) = (wa.size.width as f64, wa.size.height as f64);
+
+    let dx_l = cx - mx;
+    let dx_r = mx + mw - cx;
+    let dy_t = cy - my;
+    let dy_b = my + mh - cy;
+    let min = dx_l.min(dx_r).min(dy_t).min(dy_b);
+    if min == dy_t { "top" }
+    else if min == dy_b { "bottom" }
+    else if min == dx_l { "left" }
+    else { "right" }
+}
+
+/// 按边把窗口贴到图标外侧。w/h 是逻辑像素（前端量出来的内容尺寸）。
+fn place(win: &WebviewWindow, rect: &Rect, edge: &str, w: f64, h: f64) {
+    let (px, py, sw, sh, scale) = resolve(win, rect);
+    let (pw, ph) = (w * scale, h * scale);
+    let gap = GAP * scale;
+    let cx = px + sw / 2.0;
+    let cy = py + sh / 2.0;
+
+    let (mut x, mut y) = match edge {
+        "bottom" => (cx - pw / 2.0, py - ph - gap),
+        "left" => (px + sw + gap, cy - ph / 2.0),
+        "right" => (px - pw - gap, cy - ph / 2.0),
+        _ => (cx - pw / 2.0, py + sh + gap),
+    };
+
+    if let Some(m) = monitor_at(win, cx, cy) {
+        // 工作区边界：窗口不该压到任务栏/菜单栏/Dock 上
+        let wa = m.work_area();
+        let pad = 8.0 * scale;
+        let left = wa.position.x as f64 + pad;
+        let right = (wa.position.x + wa.size.width as i32) as f64 - pw - pad;
+        let top = wa.position.y as f64 + pad;
+        let bottom = (wa.position.y + wa.size.height as i32) as f64 - ph - pad;
+        x = x.clamp(left, right.max(left));
+        y = y.clamp(top, bottom.max(top));
+    }
+    let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// 前端量好内容尺寸后调用：定窗口大小并重新贴到图标外侧
+#[tauri::command]
+fn layout(app: AppHandle, window: WebviewWindow, edge: String, w: f64, h: f64) {
+    let w = w.clamp(200.0, 1200.0).ceil();
+    let h = h.clamp(120.0, 1200.0).ceil();
+    let _ = window.set_size(LogicalSize::new(w, h));
+    if let Some(r) = app.state::<Anchor>().0.lock().ok().and_then(|g| *g) {
+        place(&window, &r, &edge, w, h);
+    }
+}
+
+/// 展开/收起看板。
+///
+/// 不调用 window.hide()/show()：「收起」= 内容淡出到全透明 + 鼠标穿透 + 前端暂停解码。
+/// 窗口始终在屏上，避免依赖 hide/show 之后系统重新下发遮挡状态。
+fn set_visible(app: &AppHandle, show: bool) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    app.state::<Open>().0.store(show, std::sync::atomic::Ordering::SeqCst);
+    if show {
+        if let Some(r) = app.state::<Anchor>().0.lock().ok().and_then(|g| *g) {
+            let edge = edge_of(&win, &r);
+            let _ = app.emit("pet://edge", edge);
+        }
+    }
+    let _ = win.set_ignore_cursor_events(!show);
+    let _ = app.emit("pet://visibility", show);
+}
+
+fn toggle(app: &AppHandle, rect: Option<Rect>) {
+    if let Some(r) = rect {
+        if let Ok(mut g) = app.state::<Anchor>().0.lock() { *g = Some(r); }
+    }
+    let open = app.state::<Open>().0.load(std::sync::atomic::Ordering::SeqCst);
+    set_visible(app, !open);
+}
+
+#[tauri::command]
+fn is_open(state: tauri::State<'_, Open>) -> bool {
+    state.0.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn current_edge(app: AppHandle, window: WebviewWindow) -> String {
+    if let Some(r) = app.state::<Anchor>().0.lock().ok().and_then(|g| *g) {
+        return edge_of(&window, &r).to_string();
+    }
+    "top".into()
+}
+
+#[tauri::command]
+fn snapshot(state: tauri::State<'_, Shared>) -> workbuddy::Snapshot {
+    state.0.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn refresh(app: AppHandle) -> workbuddy::Snapshot {
+    let s = workbuddy::read_snapshot();
+    publish(&app, s.clone());
+    s
+}
+
+/// 前端渲染完后告诉我内容高度，窗口按内容收紧，避免透明空白区挡住下面的点击
+#[tauri::command]
+fn hide_panel(app: AppHandle) {
+    set_visible(&app, false);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn dump(json: String) {
+    let _ = std::fs::write("/tmp/wbpet_hist.json", json);
+}
+
+#[tauri::command]
+fn selftest(msg: String) {
+    // 按调用顺序编号，避免后一次覆盖前一次（诊断时需要看多个时刻的快照）
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let i = N.fetch_add(1, Ordering::SeqCst);
+    let _ = std::fs::write(format!("/tmp/wbpet_selftest_{}.json", i), msg);
+}
+
+/// 启动诊断：WBPET_DIAG=1 时把平台、路径、托盘 rect、缩放写成一个文本文件，
+/// 便于在看不到日志的环境（双击 exe）里定位问题。
+fn diagnose(app: &AppHandle) {
+    let mut out = String::new();
+    out.push_str(&format!("os            = {}\n", std::env::consts::OS));
+    out.push_str(&format!("arch          = {}\n", std::env::consts::ARCH));
+    out.push_str(&format!("config_dir    = {}\n", workbuddy::config_dir().display()));
+    let db = workbuddy::db_path();
+    out.push_str(&format!("db_path       = {} (exists={})\n", db.display(), db.exists()));
+    out.push_str(&format!("user          = {}\n", workbuddy::user_name()));
+
+    let snap = workbuddy::read_snapshot();
+    out.push_str(&format!("snapshot.ok   = {}\n", snap.ok));
+    out.push_str(&format!("snapshot.err  = {:?}\n", snap.error));
+    out.push_str(&format!("context_pct   = {:?}\n", snap.context_percent));
+    out.push_str(&format!("sessions      = {}\n", snap.session_count));
+
+    if let Some(w) = app.get_webview_window(LABEL) {
+        out.push_str(&format!("win.scale     = {:?}\n", w.scale_factor()));
+        out.push_str(&format!("win.pos       = {:?}\n", w.outer_position()));
+        out.push_str(&format!("win.size      = {:?}\n", w.outer_size()));
+        if let Ok(mons) = w.available_monitors() {
+            out.push_str(&format!("monitors      = {}\n", mons.len()));
+            for m in &mons {
+                let wa = m.work_area();
+                out.push_str(&format!(
+                    "  {} pos={:?} size={:?} scale={:?} work_area={{pos={:?} size={:?}}}\n",
+                    m.name().map(|s| s.to_string()).unwrap_or_default(),
+                    m.position(), m.size(), m.scale_factor(),
+                    wa.position, wa.size
+                ));
+            }
+        }
+    }
+
+    let tray = app.tray_by_id(TRAY_ID).and_then(|t| t.rect().ok().flatten());
+    match tray {
+        Some(r) => out.push_str(&format!("tray.rect     = pos={:?} size={:?}\n", r.position, r.size)),
+        None => out.push_str("tray.rect     = None（图标可能被收进任务栏溢出区，或该平台不支持）\n"),
+    }
+    if let Some(r) = tray {
+        let w = app.get_webview_window(LABEL).unwrap();
+        out.push_str(&format!("edge          = {}\n", edge_of(&w, &r)));
+    }
+
+    let path = std::env::temp_dir().join("wbpet-diag.txt");
+    let _ = std::fs::write(&path, &out);
+    println!("{}", out);
+    println!("诊断已写入 {}", path.display());
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Shared(Arc::new(Mutex::new(workbuddy::Snapshot::default()))))
+        .manage(Anchor(Mutex::new(None)))
+        .manage(Open(std::sync::atomic::AtomicBool::new(false)))
+        .invoke_handler(tauri::generate_handler![
+            snapshot, refresh, layout, current_edge, hide_panel, is_open, quit_app, dump, selftest
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let mut wb = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+                .title("梵·醺儿")
+                .inner_size(WIN_W, 344.0)
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .always_on_top(true)
+                .resizable(false)
+                .focused(false)
+                .skip_taskbar(true)
+                .visible(true);
+            wb = wb
+                .visible_on_all_workspaces(true)
+                // 窗口不抢焦点，没有这个第一次点击会被系统吃掉，表现为「点她没反应」
+                .accept_first_mouse(true)
+                // 收起时前端自己暂停解码；这里关掉 WebKit 节流，避免展开后动画恢复慢
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+            wb.build()?.set_ignore_cursor_events(true)?;
+
+            // —— 托盘 ——
+            let toggle_item = MenuItem::with_id(app, "toggle", "显示 / 收起看板", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&toggle_item, &sep, &quit_item])?;
+            let tray = TrayIconBuilder::with_id(TRAY_ID)
+                .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .tooltip("梵·醺儿")
+                .menu(&menu)
+                .show_menu_on_left_click(false) // 左键切换看板，右键出菜单
+                .on_tray_icon_event(|tray, event| {
+                    // 左键「抬起」才算一次点击（按下就开会在拖图标时误触发）。
+                    // 还要兼容双击：Windows 手快时系统发的是 DoubleClick 而不是两次 Click
+                    // （macOS 上双击同样是两次独立的 Click，不受影响）。
+                    let hit = match event {
+                        TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => Some(rect),
+                        TrayIconEvent::DoubleClick { button: MouseButton::Left, rect, .. } => Some(rect),
+                        _ => None,
+                    };
+                    if let Some(rect) = hit {
+                        toggle(tray.app_handle(), Some(rect));
+                    }
+                })
+                .on_menu_event(|app, e| match e.id().as_ref() {
+                    "toggle" => toggle(app, None),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            // 启动：窗口已以可见状态创建，这里拿到托盘图标位置后对齐到图标下方
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(900));
+                    let h2 = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        if let Some(Ok(Some(r))) = h2.tray_by_id(TRAY_ID).map(|t| t.rect()) {
+                            if let Ok(mut g) = h2.state::<Anchor>().0.lock() { *g = Some(r); }
+                        }
+                        set_visible(&h2, true);
+                    });
+                });
+            }
+            let _ = tray;
+
+            // —— 诊断 ——
+            if std::env::var("WBPET_DIAG").is_ok() {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    diagnose(&h);
+                });
+            }
+
+            // —— 轮询 ——
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                publish(&handle, workbuddy::read_snapshot());
+                std::thread::sleep(Duration::from_millis(1000));
+            });
+
+            // —— 把前端的差分判定历史定期落盘，便于事后核对压缩是否被识别 ——
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                    if let Some(w) = handle.get_webview_window(LABEL) {
+                        let _ = w.eval(
+                            "window.__hist && window.__TAURI__.core.invoke('dump', { json: JSON.stringify(window.__hist) })"
+                        );
+                    }
+                });
+            }
+
+            // —— 调试入口：创建 /tmp/wbpet_demo 即在界面上触发一次「上下文压缩」演示 ——
+            // 走的是真实 apply() 差分路径，与客户端真的压缩会话时同一条逻辑。
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if !std::path::Path::new("/tmp/wbpet_demo").exists() { continue; }
+                    let _ = std::fs::remove_file("/tmp/wbpet_demo");
+                    if let Some(w) = handle.get_webview_window(LABEL) {
+                        let _ = w.eval("window.__demoCompact && window.__demoCompact()");
+                    }
+                });
+            }
+
+            // —— 调试自检：收起/展开各探一次，验证「收起」真的隐藏 ——
+            if std::env::var("WBPET_SELFTEST").is_ok() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let eval = |js: &str| {
+                        if let Some(w) = handle.get_webview_window(LABEL) { let _ = w.eval(js); }
+                    };
+                    let report = |tag: &str| {
+                        eval(&format!(
+                            "window.__TAURI__.core.invoke('selftest',{{msg:{tag} + ' ' + JSON.stringify(window.__probe())}})"
+                        ));
+                    };
+                    std::thread::sleep(Duration::from_secs(3));
+                    report("\"OPEN\"");
+                    eval("window.__TAURI__.core.invoke('selftest',{msg:'SNAP ' + JSON.stringify(window.__snapErr())})");
+                    for n in [1u32, 2, 3] {
+                        let js = format!("window.__testLong({}).then(function(r){{window.__TAURI__.core.invoke('selftest',{{msg:'LINE{}' + JSON.stringify(r)}})}})", n, n);
+                        eval(&js);
+                        std::thread::sleep(Duration::from_millis(1300));
+                    }
+                    std::thread::sleep(Duration::from_millis(700));
+                    eval("window.__testClick().then(function(r){window.__TAURI__.core.invoke('selftest',{msg:'CLICK '+r})})");
+                    std::thread::sleep(Duration::from_millis(2200));
+                    eval("window.__testCompaction().then(function(r){window.__TAURI__.core.invoke('selftest',{msg:'COMPACT '+r})})");
+                    std::thread::sleep(Duration::from_millis(1800));
+                    eval("window.__setOpen(false)");
+                    std::thread::sleep(Duration::from_millis(800));
+                    report("\"CLOSED\"");
+                    std::thread::sleep(Duration::from_millis(500));
+                    eval("window.__setOpen(true)");
+                    std::thread::sleep(Duration::from_millis(800));
+                    report("\"REOPEN\"");
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("启动失败");
+}
