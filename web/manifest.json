@@ -1,0 +1,173 @@
+{
+  "version": "1",
+  "poster": "assets/pet/poster.png",
+  "width": 640,
+  "height": 524,
+  "clips": {
+    "accepted_a": {
+      "file": "assets/video/accepted_a.mp4",
+      "loop": false,
+      "duration": 0.33
+    },
+    "accepted_b": {
+      "file": "assets/video/accepted_b.mp4",
+      "loop": false,
+      "duration": 0.33
+    },
+    "accepted_c": {
+      "file": "assets/video/accepted_c.mp4",
+      "loop": false,
+      "duration": 0.33
+    },
+    "bow": {
+      "file": "assets/video/bow.mp4",
+      "loop": false,
+      "duration": 1.42
+    },
+    "cheer": {
+      "file": "assets/video/cheer.mp4",
+      "loop": false,
+      "duration": 1.38
+    },
+    "cheer_b": {
+      "file": "assets/video/cheer_b.mp4",
+      "loop": false,
+      "duration": 2
+    },
+    "cheer_c1": {
+      "file": "assets/video/cheer_c1.mp4",
+      "loop": false,
+      "duration": 1.42
+    },
+    "cheer_c2": {
+      "file": "assets/video/cheer_c2.mp4",
+      "loop": false,
+      "duration": 3.42
+    },
+    "cower_a": {
+      "file": "assets/video/cower_a.mp4",
+      "loop": false,
+      "duration": 0.83
+    },
+    "cower_b": {
+      "file": "assets/video/cower_b.mp4",
+      "loop": false,
+      "duration": 0.83
+    },
+    "deal": {
+      "file": "assets/video/deal.mp4",
+      "loop": false,
+      "duration": 0.54
+    },
+    "deal_b": {
+      "file": "assets/video/deal_b.mp4",
+      "loop": false,
+      "duration": 0.54
+    },
+    "drink": {
+      "file": "assets/video/drink.mp4",
+      "loop": false,
+      "duration": 3.29
+    },
+    "drink_a2": {
+      "file": "assets/video/drink_a2.mp4",
+      "loop": false,
+      "duration": 3.58
+    },
+    "drink_b1": {
+      "file": "assets/video/drink_b1.mp4",
+      "loop": false,
+      "duration": 2.63
+    },
+    "drink_b2": {
+      "file": "assets/video/drink_b2.mp4",
+      "loop": false,
+      "duration": 2.92
+    },
+    "drink_c1": {
+      "file": "assets/video/drink_c1.mp4",
+      "loop": false,
+      "duration": 3.5
+    },
+    "drink_c2": {
+      "file": "assets/video/drink_c2.mp4",
+      "loop": false,
+      "duration": 4.33
+    },
+    "idle_a": {
+      "file": "assets/video/idle_a.mp4",
+      "loop": true,
+      "duration": 2
+    },
+    "idle_b2": {
+      "file": "assets/video/idle_b2.mp4",
+      "loop": true,
+      "duration": 0.5
+    },
+    "idle_c1": {
+      "file": "assets/video/idle_c1.mp4",
+      "loop": false,
+      "duration": 0.25
+    },
+    "idle_c3": {
+      "file": "assets/video/idle_c3.mp4",
+      "loop": true,
+      "duration": 0.25
+    },
+    "lean": {
+      "file": "assets/video/lean.mp4",
+      "loop": true,
+      "duration": 1
+    },
+    "proposal_a": {
+      "file": "assets/video/proposal_a.mp4",
+      "loop": false,
+      "duration": 0.58
+    },
+    "proposal_b": {
+      "file": "assets/video/proposal_b.mp4",
+      "loop": false,
+      "duration": 0.58
+    },
+    "proposal_c": {
+      "file": "assets/video/proposal_c.mp4",
+      "loop": false,
+      "duration": 0.58
+    },
+    "puke": {
+      "file": "assets/video/puke.mp4",
+      "loop": false,
+      "duration": 1.38
+    },
+    "puke_b": {
+      "file": "assets/video/puke_b.mp4",
+      "loop": false,
+      "duration": 1.54
+    },
+    "puke_c": {
+      "file": "assets/video/puke_c.mp4",
+      "loop": false,
+      "duration": 4.46
+    },
+    "puke_hold": {
+      "file": "assets/video/puke_hold.mp4",
+      "loop": false,
+      "duration": 0.96
+    },
+    "puke_soul": {
+      "file": "assets/video/puke_soul.mp4",
+      "loop": false,
+      "duration": 1
+    },
+    "victory": {
+      "file": "assets/video/victory.mp4",
+      "loop": false,
+      "duration": 0.5
+    },
+    "victory_c": {
+      "file": "assets/video/victory_c.mp4",
+      "loop": false,
+      "duration": 0.96
+    }
+  }
+}

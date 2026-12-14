@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>梵·醺儿</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="closed" data-pos="top">
+<div id="app">
+
+  <!-- 桌宠：始终贴着托盘图标那一侧 -->
+  <div id="petwrap">
+    <div id="stage"></div>
+    <div id="hit" title="点我"></div>
+  </div>
+
+  <!-- 卡片：视觉沿用上游 bubble.js -->
+  <div id="bubble" data-state="in">
+    <div class="panel">
+      <div class="tail"></div>
+      <div class="head">
+        <span class="name">梵·醺儿</span>
+        <span class="tag" data-role="tag">清醒</span>
+        <button class="hdbtn" data-act="settings" title="设置">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1v.3a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-2.8-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4.6 15H4.3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.1-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 11 4.6V4.3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 2.8 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.8h.3a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.1 1.1z"/></svg>
+        </button>
+        <button class="hdbtn" data-act="close" title="收进菜单栏">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="text" data-role="text">……</div>
+      <div class="meter" title="醉度 = 当前激活会话的上下文使用量（%）"><i data-role="meter"></i></div>
+      <div class="foot">
+        <b>今日</b><span data-role="today">—</span>
+        <b>上下文</b><span data-role="tokens">—</span>
+        <b>醉度</b><span data-role="pct">—</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置面板：沿用上游 panel.js -->
+  <div id="panel" hidden>
+    <h4>梵·醺儿<em data-role="suffix">WorkBuddy</em></h4>
+    <div class="row"><label>大小</label><input type="range" data-set="size" min="50" max="220" step="5"><output data-out="size">100%</output></div>
+    <div class="row"><label>透明度</label><input type="range" data-set="opacity" min="30" max="100" step="5"><output data-out="opacity">100%</output></div>
+    <div class="row"><label>气泡大小</label><input type="range" data-set="bubbleScale" min="70" max="160" step="5"><output data-out="bubbleScale">100%</output></div>
+    <div class="row"><label>音量</label><input type="range" data-set="volume" min="0" max="100" step="5"><output data-out="volume">60%</output></div>
+    <div class="row"><label>显示气泡</label><span class="switch"><input type="checkbox" data-set="bubble"><i class="track"></i><i class="knob"></i></span></div>
+    <div class="row"><label>音效</label><span class="switch"><input type="checkbox" data-set="sound"><i class="track"></i><i class="knob"></i></span></div>
+    <div class="row"><label>镜像</label><span class="seg" data-seg="mirror">
+      <button data-val="auto">自动</button><button data-val="always">总是</button><button data-val="never">从不</button>
+    </span></div>
+    <div class="acts">
+      <button data-act="bill">报账</button>
+      <button data-act="home">收起</button>
+      <button class="primary" data-act="done">完成</button>
+    </div>
+    <div class="hint">点菜单栏头像开合看板；再点一次收起。台词库在 <b>lines.json</b> 里改。</div>
+  </div>
+</div>
+<script type="module" src="main.js"></script>
+</body></html>

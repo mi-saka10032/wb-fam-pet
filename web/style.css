@@ -1,0 +1,109 @@
+/* 视觉规范移植自上游 assets/src/ui/bubble.js 与 panel.js 的 CSS。
+   布局按托盘图标所在的屏幕边翻转：角色永远紧贴图标，卡片跟在后面。 */
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; overflow: hidden;
+  font: 13px/1.5 ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-user-select: none; user-select: none; cursor: default; }
+
+/* ——— 朝向 ——— */
+#app { display: flex; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; height: 100%; transition: opacity .14s ease, transform .14s ease; }
+body[data-pos="top"] #app, body[data-pos="bottom"] #app { flex-direction: column; }
+body[data-pos="left"] #app, body[data-pos="right"] #app { flex-direction: row; }
+/* 角色贴图标：top/left 时角色在前 */
+#petwrap { order: 1; flex: 0 0 auto; }
+#bubble { order: 2; }
+body[data-pos="bottom"] #petwrap, body[data-pos="right"] #petwrap { order: 2; }
+body[data-pos="bottom"] #bubble, body[data-pos="right"] #bubble { order: 1; }
+
+/* 收起：整块隐藏。注意 #app 的 opacity 只能由这条规则控制，
+   不要再用行内 opacity（行内优先级更高会让收起失效，只剩动画暂停） */
+body.closed #app { opacity: 0; pointer-events: none; }
+
+svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+/* ——— 角色 ——— */
+/* 「透明度」设置只作用于角色，避免和收起用的整块 opacity 打架 */
+#petwrap { position: relative; width: 182px; height: 182px; opacity: var(--pet-opacity, 1); }
+#stage { position: absolute; inset: 0; }
+.stage .layer, #stage .layer, #stage img { position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; pointer-events: none; }
+#petwrap.flip #stage { transform: scaleX(-1); }
+#hit { position: absolute; left: 50%; bottom: 0; width: 120px; height: 165px; transform: translateX(-50%);
+  cursor: pointer; }
+
+/* ——— 卡片 ——— */
+#bubble { position: relative; flex: 0 0 auto; width: 336px; color: #f7e9f0; transform-origin: 50% 100%; }
+#bubble .panel { position: relative; background: linear-gradient(180deg, #2b1d33 0%, #1a1120 100%);
+  border: 2px solid #f0a2c0; border-radius: 13px;
+  box-shadow: 0 3px 0 rgba(0,0,0,.5), 0 12px 26px rgba(0,0,0,.42), inset 0 0 0 1px rgba(255,255,255,.06);
+  padding: .66em .92em .75em; transform: rotate(-.7deg); }
+#bubble .head { display: flex; align-items: center; gap: .5em; margin-bottom: .25em; }
+#bubble .name { font-weight: 700; font-size: .96em; letter-spacing: .04em; color: #ffd3e4; }
+#bubble .tag { font-size: .87em; line-height: 1; padding: .18em .45em; border-radius: 5px;
+  background: #43172c; color: #ff9ec0; border: 1px solid #a33a5f; white-space: nowrap; }
+#bubble .hdbtn { margin-left: auto; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: #a9829a; cursor: pointer; display: grid; place-items: center; }
+#bubble .hdbtn + .hdbtn { margin-left: 2px; }
+#bubble .hdbtn:hover { background: #43172c; color: #ff9ec0; }
+#bubble .text { line-height: 1.55; color: #f9eef4; word-break: break-word; white-space: pre-wrap;
+  font-size: calc(1em * var(--bubble-scale, 1)); min-height: 1.55em; }
+#bubble .meter { margin-top: .5em; height: 5px; border-radius: 3px; background: #341c2b;
+  border: 1px solid #5a3350; overflow: hidden; }
+#bubble .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff5f9e, #ffb1cd);
+  transition: width .4s ease; }
+#bubble .foot { margin-top: .42em; padding-top: .42em; border-top: 1px dashed #6b3f57;
+  font: .87em/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #c9a7bb;
+  display: grid; grid-template-columns: auto 1fr; gap: .1em .9em; justify-content: start;
+  font-variant-numeric: tabular-nums; }
+#bubble .foot b { color: #ff85ac; font-weight: 700; }
+
+/* 小尾巴永远指向角色 */
+#bubble .tail { position: absolute; width: 0; height: 0; border: 7px solid transparent; }
+body[data-pos="top"] #bubble .tail { left: 50%; top: -15px; margin-left: -7px; border-bottom-color: #f0a2c0; }
+body[data-pos="bottom"] #bubble .tail { left: 50%; bottom: -15px; margin-left: -7px; border-top-color: #f0a2c0; }
+body[data-pos="left"] #bubble .tail { top: 50%; left: -15px; margin-top: -7px; border-right-color: #f0a2c0; }
+body[data-pos="right"] #bubble .tail { top: 50%; right: -15px; margin-top: -7px; border-left-color: #f0a2c0; }
+
+#bubble[data-state="in"] .panel { animation: pop .17s ease-out; }
+@keyframes pop { from { transform: rotate(-.7deg) scale(.94); opacity: .4 } to { transform: rotate(-.7deg) scale(1); opacity: 1 } }
+
+/* 关掉气泡：只留标签、进度条与账目 */
+body.no-bubble #bubble .text { display: none; }
+
+/* ——— 设置面板 ——— */
+#panel { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 5; width: auto;
+  max-height: calc(100% - 16px); overflow: auto; color: #ecd9e6;
+  background: linear-gradient(180deg, #2b1d33, #1a1120);
+  border: 2px solid #f0a2c0; border-radius: 14px;
+  box-shadow: 0 4px 0 rgba(0,0,0,.5), 0 16px 32px rgba(0,0,0,.45);
+  padding: 10px 12px 11px; color-scheme: dark; }
+#panel h4 { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: #ffd3e4;
+  display: flex; align-items: center; justify-content: space-between; }
+#panel h4 em { font-style: normal; font-size: 9.5px; color: #a9829a; font-weight: 400; }
+#panel .row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+#panel .row > label { flex: 0 0 62px; color: #c9a7bb; font-size: 11px; }
+#panel .row > input[type=range] { flex: 1; min-width: 0; accent-color: #ff6f9e; height: 16px; }
+#panel .row > output { flex: 0 0 38px; text-align: right; font: 10.5px/1 ui-monospace, monospace; color: #ff9ec0; }
+#panel .seg { display: flex; flex: 1; gap: 3px; }
+#panel .seg button { flex: 1; padding: 3px 0; font-size: 10.5px; cursor: pointer;
+  background: #3a2438; color: #d8b9c9; border: 1px solid #6b3f57; border-radius: 6px; }
+#panel .seg button[data-on="1"] { background: #8d2b52; color: #fff3f8; border-color: #f0a2c0; }
+#panel .acts { display: flex; gap: 6px; margin-top: 10px; }
+#panel .acts button { flex: 1; padding: 5px 0; font-size: 11px; cursor: pointer; border-radius: 7px;
+  background: #3a2438; color: #eccfe0; border: 1px solid #6b3f57; }
+#panel .acts button:hover { background: #4b2c46; }
+#panel .acts button.primary { background: #8d2b52; border-color: #f0a2c0; color: #fff3f8; }
+#panel .switch { position: relative; flex: 0 0 auto; width: 44px; height: 24px; margin-left: auto; cursor: pointer; }
+#panel .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#panel .switch .track { position: absolute; inset: 0; border-radius: 999px;
+  background: #3a3243; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: background .18s ease; }
+#panel .switch .knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: #9a91a4; box-shadow: 0 1px 2px rgba(0,0,0,.45); transition: left .18s ease, background .18s ease; }
+#panel .switch input:checked ~ .track { background: #ff6f9e; }
+#panel .switch input:checked ~ .knob { left: calc(100% - 21px); background: #fff; }
+#panel .hint { font-size: 11px; color: #b9a0ae; line-height: 1.45; margin-top: 8px; }
+#panel .hint b { color: #ffc4da; font-weight: 700; }
+#err { position: fixed; left: 6px; right: 6px; top: 6px; padding: 6px; border-radius: 6px; background: #b3123b;
+  color: #fff; font: 11px/1.4 monospace; z-index: 99; }
