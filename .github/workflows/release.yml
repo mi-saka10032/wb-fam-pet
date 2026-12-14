@@ -1,0 +1,219 @@
+name: release
+
+# 触发：推一个 v* 形式的 tag（例如 v0.0.1）就自动构建并发布。
+# 也可在 Actions 页面手动触发（只出构建产物，不发布）。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验版本号
+        id: v
+        run: |
+          set -euo pipefail
+          CONF=$(node -e "console.log(require('./tauri.conf.json').version)")
+          CARGO=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          echo "tauri.conf.json = $CONF ; Cargo.toml = $CARGO"
+          if [ "$CONF" != "$CARGO" ]; then
+            echo "::error::版本号不一致：tauri.conf.json=$CONF, Cargo.toml=$CARGO。先运行 ./scripts/bump-version.sh <版本>"
+            exit 1
+          fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            if [ "v$CONF" != "$TAG" ]; then
+              echo "::error::tag $TAG 与版本 $CONF 不匹配"
+              exit 1
+            fi
+          fi
+          echo "version=$CONF" >> $GITHUB_OUTPUT
+      - name: 校验打包素材
+        run: |
+          set -euo pipefail
+          fail=0
+          n=$(ls web/assets/video/*.mp4 2>/dev/null | wc -l | tr -d " ")
+          echo "动画片段：$n 段"
+          if [ "$n" -lt 33 ]; then echo "::warning::动画片段少于 33 段，界面可能不完整"; fi
+          for f in web/index.html web/main.js web/manifest.json web/assets/pet/poster.png \
+                   icons/icon.ico icons/icon.icns icons/icon.png tauri.conf.json; do
+            if [ ! -f "$f" ]; then echo "::error::缺少必要文件 $f"; fail=1; fi
+          done
+          exit $fail
+
+  macos:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-13
+            target: x86_64-apple-darwin
+            arch: x64
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      # secrets 不能直接用在 step 的 if 里（GitHub 限制），先映射成普通变量
+      HAS_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: 安装 tauri-cli
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-tauri >/dev/null; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
+          cargo tauri --version
+      - name: 导入签名证书
+        if: env.HAS_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$APPLE_CERTIFICATE" | base64 --decode > /tmp/cert.p12
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import /tmp/cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k actions build.keychain
+          rm -f /tmp/cert.p12
+      - name: 构建 .app
+        # 不用 --bundles dmg：Tauri 2.13 的 bundle_dmg.sh 在本机实测会因
+        #   grep: bad regex '/dev/disk4s': brackets ([ ]) not balanced
+        # 而中止（它用 grep 解析 hdiutil 输出找设备名，遇到 /dev/disk4s1 就炸）。
+        # .app 本身构建正常，dmg 交给后面用 hdiutil 自己打。
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles app
+      - name: 补齐签名
+        run: |
+          set -euo pipefail
+          APP=$(find target -maxdepth 5 -name "*.app" -type d | head -1)
+          if codesign -dv "$APP" 2>&1 | grep -q "Authority=Developer ID\|Authority=Apple Development"; then
+            echo "已由真实证书签名，跳过"
+          else
+            echo "未配置证书，做 ad-hoc 签名（用户首次打开需 xattr -cr）"
+            codesign --force --deep --sign - "$APP"
+          fi
+      - name: 打包 dmg
+        run: |
+          set -euo pipefail
+          APP=$(find target -maxdepth 5 -name "*.app" -type d | head -1)
+          NAME=$(basename "$APP" .app)
+          ./scripts/make-dmg.sh "$APP" "dist/${NAME}_${{ needs.preflight.outputs.version }}_${{ matrix.arch }}.dmg" "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: preflight
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: 安装 tauri-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-tauri >/dev/null; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
+          cargo tauri --version
+      - name: 构建 NSIS 安装包
+        run: cargo tauri build --target ${{ matrix.target }} --bundles nsis
+      - name: 收集安装包
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          V="${{ needs.preflight.outputs.version }}"
+          found=$(find target -name "*-setup.exe" | head -1)
+          if [ -z "$found" ]; then echo "没有找到 NSIS 安装包"; find target -name "*.exe" | head; exit 1; fi
+          cp "$found" "dist/wb-fam-pet_${V}_${{ matrix.arch }}-setup.exe"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [preflight, macos, windows]
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 摊平文件
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name "*.dmg" -o -name "*.exe" \) -exec cp {} out/ \;
+          ls -la out
+      - name: 生成校验和
+        run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          generate_release_notes: true
+          body: |
+            WorkBuddy 桌宠 · 梵·醺儿 ${{ github.ref_name }}
+
+            | 平台 | 文件 |
+            |---|---|
+            | macOS Apple Silicon | `*_aarch64.dmg` |
+            | macOS Intel | `*_x64.dmg` |
+            | Windows x64 | `*_x64-setup.exe` |
+            | Windows ARM64 | `*_arm64-setup.exe` |
+
+            **macOS**：打开 dmg，把 app 拖进 Applications。首次打开若提示「已损坏」或「无法验证开发者」，执行 `xattr -cr /Applications/梵·醺儿.app`（未配置签名证书时为 ad-hoc 签名，属正常现象）。
+
+            **Windows**：运行 setup.exe，SmartScreen 拦截时点「更多信息 → 仍要运行」。需要 WebView2 Runtime（Win11 自带）。
+
+            **已知限制**：托盘图标若被收进任务栏「隐藏的图标」溢出区，点击不会有反应（Windows 的 Shell_NotifyIconGetRect 对隐藏图标返回失败，事件不派发）。把它拖到常显区即可。
+          files: |
+            out/*.dmg
+            out/*.exe
+            out/SHA256SUMS.txt
+          fail_on_unmatched_files: true
