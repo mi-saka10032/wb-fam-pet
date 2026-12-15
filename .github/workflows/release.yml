@@ -99,16 +99,38 @@ jobs:
           security import /tmp/cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k actions build.keychain
           rm -f /tmp/cert.p12
+      - name: 注入签名环境（仅在配了证书时）
+        # 不能在 build 步骤里无条件写 APPLE_SIGNING_IDENTITY：secret 没配时
+        # GitHub 会把它展开成空字符串，而 Tauri 见到变量存在就执行
+        # codesign --sign ""，报 "The specified item could not be found in the keychain"。
+        # 所以只在有证书时才通过 $GITHUB_ENV 注入，没配时变量干脆不存在，
+        # 交给下一步「补齐签名」做 ad-hoc。
+        if: env.HAS_CERT == 'true'
+        env:
+          CFG_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          CFG_APPLE_ID: ${{ secrets.APPLE_ID }}
+          CFG_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          CFG_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CFG_IDENTITY" ]; then
+            echo "::warning::已配置证书但未配置 APPLE_SIGNING_IDENTITY，改走 ad-hoc 签名"
+            exit 0
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$CFG_IDENTITY" >> "$GITHUB_ENV"
+          # 公证三件套齐了才注入，缺任何一个都别让 Tauri 去尝试公证
+          if [ -n "$CFG_APPLE_ID" ] && [ -n "$CFG_APPLE_PASSWORD" ] && [ -n "$CFG_TEAM_ID" ]; then
+            {
+              echo "APPLE_ID=$CFG_APPLE_ID"
+              echo "APPLE_PASSWORD=$CFG_APPLE_PASSWORD"
+              echo "APPLE_TEAM_ID=$CFG_TEAM_ID"
+            } >> "$GITHUB_ENV"
+          fi
       - name: 构建 .app
         # 不用 --bundles dmg：Tauri 2.13 的 bundle_dmg.sh 在本机实测会因
         #   grep: bad regex '/dev/disk4s': brackets ([ ]) not balanced
         # 而中止（它用 grep 解析 hdiutil 输出找设备名，遇到 /dev/disk4s1 就炸）。
         # .app 本身构建正常，dmg 交给后面用 hdiutil 自己打。
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: cargo tauri build --target ${{ matrix.target }} --bundles app
       - name: 补齐签名
         run: |
