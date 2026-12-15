@@ -100,6 +100,13 @@ Windows 版若用不同的库结构，一眼就能看出差在哪，不会显示
 
 卡片小尾巴始终指向角色那一侧；窗口尺寸按内容实测（`layout` 命令），再用当前屏幕的可用范围夹住，避免贴边时被切掉。
 
+布局有两个坑，都已处理：
+
+1. **Tauri 命令参数必须严格 camelCase**：`layout` 的 `petOx/petOy` 若写成 `pet_ox/pet_oy`，会被 Tauri 以 `missing required key petOx` 拒绝，且被 `.catch()` 静默吞掉——表现是窗口尺寸从不更新，卡片底部边框被裁。
+2. **`set_size` 会清空 canvas**：WKWebView 重建 backing store 后，`drawFrame` 的 `currentTime` 去重会以为已画过而跳过，画面变黑。`layout` 成功后调用 `player.redraw()` 重置标记并重画一帧。
+
+高度余量按卡片 `rotate(-.7deg)` 的外扩包围盒 + `box-shadow` 3px 实心下阴影 + 圆角留 20px。
+
 调试：`WBPET_EDGE=bottom ./target/release/wb-pet` 可强制指定朝向验证布局（top/bottom/left/right）。
 
 ## 交互（与上游插件一致）

@@ -400,7 +400,9 @@ function measureAndLayout() {
   const wrapRect = document.getElementById('petwrap').getBoundingClientRect()
   const pet_ox = wrapRect.left + wrapRect.width / 2
   const pet_oy = wrapRect.top + wrapRect.height / 2
-  invoke('layout', { edge, w: Math.ceil(w) + 6, h: Math.ceil(h) + 14, pet_ox, pet_oy }).catch(() => {})
+  invoke('layout', { edge, w: Math.ceil(w) + 6, h: Math.ceil(h) + 20, petOx: pet_ox, petOy: pet_oy })
+    .then(() => player.redraw())   // set_size 会清空 canvas，强制重画一帧
+    .catch(e => console.warn('[wbpet] layout', e))
 }
 
 // 卡片尺寸一变（换台词换行、字号、设置面板显隐）就重新贴合，避免底部被窗口裁掉

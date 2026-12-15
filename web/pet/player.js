@@ -137,6 +137,14 @@ export function createPlayer(opts) {
     return true
   }
 
+  /** 窗口 set_size 后 WKWebView 会重建 canvas backing store 导致画面空白，
+   *  但 drawFrame 按 currentTime 去重会以为已画过而跳过。重置标记强制重画。 */
+  function redraw() {
+    for (const L of layers) L.composited = -1
+    // 让前台层重新开始泵（原 rAF 可能已停）
+    pump(layers[front])
+  }
+
   function pauseAll() {
     paused = true
     for (const L of layers) { try { L.video.pause() } catch (e) {} stop(L) }
@@ -149,5 +157,5 @@ export function createPlayer(opts) {
     pump(L)
   }
 
-  return { play, pauseAll, resumeAll, get current() { return currentName } }
+  return { play, pauseAll, resumeAll, redraw, get current() { return currentName } }
 }
