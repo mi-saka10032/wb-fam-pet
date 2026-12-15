@@ -271,6 +271,12 @@ fn diagnose(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // 单实例插件必须【第一个】注册（插件按注册顺序执行）。
+        // 重复启动时，新进程会带着 argv/cwd 走到这里，然后自己退出；
+        // 回调在【已运行的那个实例】里执行：把看板展开一次，让用户看到她已经在了。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            set_visible(app, true);
+        }))
         .manage(Shared(Arc::new(Mutex::new(workbuddy::Snapshot::default()))))
         .manage(Anchor(Mutex::new(None)))
         .manage(Open(std::sync::atomic::AtomicBool::new(false)))

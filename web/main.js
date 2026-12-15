@@ -88,6 +88,7 @@ function say(pool, options) {
 function showBubble(text, opts) {
   currentText = text
   $('text').textContent = text
+  if (!cardVisible) return   // 卡片没亮出来时只记下台词，等点她再显示
   bubbleEl.dataset.state = 'in'
   bubbleEl.style.display = ''
   if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0 }
@@ -98,10 +99,34 @@ function hideBubble() {
   bubbleEl.dataset.state = 'out'
 }
 
-/** 收起时整块卡片一起隐藏；展开时恢复上一句 */
+// —— 卡片显隐：打开时只给她，点一次才亮出气泡，10s 后自动收起 ——
+// 与上游「气泡浮在桌面上几秒后消失」一致；窗口尺寸会随卡片显隐重新贴合，
+// 不会在顶部留下一片透明死区挡住点击。
+let cardVisible = false
+let cardTimer = 0
+
+/** 点角色后亮出卡片，并重新计时 10 秒 */
+function revealCard() {
+  cardVisible = true
+  bubbleEl.style.display = ''
+  bubbleEl.dataset.state = 'in'
+  if (cardTimer) clearTimeout(cardTimer)
+  cardTimer = setTimeout(() => {
+    cardVisible = false
+    hideBubble()
+    bubbleEl.style.display = 'none'
+    fit()   // 卡片收起后窗口收缩到只剩动画，避免透明死区
+  }, 10000)
+  fit()
+}
+
+/** 收起整个看板时：卡片隐藏 + 停掉计时；展开时默认仍只给动画 */
 function showCard(on) {
-  bubbleEl.style.display = on ? '' : 'none'
+  if (!on && cardTimer) { clearTimeout(cardTimer); cardTimer = 0 }
+  cardVisible = false
+  bubbleEl.style.display = 'none'
   if (on) bubbleEl.dataset.state = 'in'
+  fit()
 }
 
 /** 报账：上游的「报账」按钮；这里报今日消耗与当前上下文 */
@@ -191,7 +216,7 @@ document.getElementById('panel').addEventListener('click', e => {
   const act = e.target.closest && e.target.closest('[data-act]')
   if (!act) return
   const a = act.getAttribute('data-act')
-  if (a === 'bill') bill()
+  if (a === 'bill') { revealCard(); bill() }
   if (a === 'home') { openPanel(false); if (invoke) invoke('hide_panel') }
   if (a === 'done') openPanel(false)
 })
@@ -212,6 +237,8 @@ document.getElementById('hit').addEventListener('click', () => {
   if (now - lastClickAt < 260) return   // 上游的连点去抖
   lastClickAt = now
   sfx.play('clink')
+  // 点一次：亮出卡片并重新开始 10 秒计时（每次点击都续期）
+  revealCard()
   if (machine.getBase() === 'idle' && percent != null && percent > 60) {
     // >60% 待机点击：上游会播 Standby_C01 并蠕动到另一侧；窗口固定在图标下方，这里只播动作
     machine.fire('interact')
@@ -418,11 +445,11 @@ if (invoke) {
       const open = await invoke('is_open').catch(() => false)
       if (open) {
         setOpen(true)
-        // 首次展开才打招呼；之后开合不重播（与上游 teachOnce 同思路）
+        // 首次展开只准备一句招呼，不主动亮出卡片（默认只显示动画，点她才出气泡）
         if (!greeted) {
           greeted = true
-          bubbleEl.dataset.state = 'in'
-          showBubble(pick(pickPool('idle', level)) || '……', { durationMs: 7000 })
+          currentText = pick(pickPool('idle', level)) || '……'
+          $('text').textContent = currentText
         }
         return
       }
