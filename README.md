@@ -151,8 +151,8 @@ git push origin main --tags
 
 | 产物 | 构建机 |
 |---|---|
-| `梵·醺儿_<版本>_aarch64.dmg` | macos-14（Apple Silicon） |
-| `梵·醺儿_<版本>_x64.dmg` | macos-13（Intel） |
+| `梵·醺儿_<版本>_aarch64.dmg` | macos-15（Apple Silicon） |
+| `梵·醺儿_<版本>_x64.dmg` | macos-15-intel（Intel） |
 | `wb-pet_<版本>_x64-setup.exe` | windows-latest |
 | `wb-pet_<版本>_arm64-setup.exe` | windows-latest |
 
