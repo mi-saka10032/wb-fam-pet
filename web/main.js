@@ -264,61 +264,59 @@ window.__click = onPetClick
 // 托盘「回到菜单栏图标旁」会清掉锚点后调它，重新贴合
 window.__refit = () => fit()
 
+// 拖拽交给 Tauri 原生（data-tauri-drag-region → performWindowDragWithEvent）：
+// 系统级处理鼠标移动，没有 JS→IPC 坐标往返，跟手且天然跨屏。
+// 代价：mousedown 时 drag.js 会 stopImmediatePropagation 并进入系统模态循环，
+// 期间 JS 暂停 —— 正好符合「拖拽时其它功能全部暂停」。
+//
+// 拖拽结束的判定用 tauri://move（窗口真的移动了才发），不依赖 mouseup 是否派发。
+// 点击（没移动）则靠 mouseup/click 兜底。
 let drag = null
-hit.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return          // 只响应左键
-  e.preventDefault()
-  // 捕获指针，拖出元素范围也能继续跟随；某些合成事件不支持，失败不影响拖拽
-  try { hit.setPointerCapture(e.pointerId) } catch (err) {}
+let dragPauseTimer = 0   // 移动停止后延迟恢复动画的防抖
+
+hit.addEventListener('mousedown', e => {
+  if (e.button !== 0) return
   const wrap = document.getElementById('petwrap').getBoundingClientRect()
   drag = {
-    id: e.pointerId,
     sx: e.clientX, sy: e.clientY,
-    lastX: e.clientX, lastY: e.clientY,
-    moved: false,
-    // 角色中心相对窗口左上角的偏移（逻辑像素 = CSS 像素）
     ox: wrap.left + wrap.width / 2,
     oy: wrap.top + wrap.height / 2,
+    moved: false,
   }
-})
-hit.addEventListener('pointermove', e => {
-  if (!drag || e.pointerId !== drag.id) return
-  const dx = e.clientX - drag.lastX
-  const dy = e.clientY - drag.lastY
-  const total = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy)
-  if (!drag.moved && total < 5) return  // 5px 阈值：手抖不算拖拽
-  if (!drag.moved) {
+  // 立即暂停动画：原生拖拽期间页面不渲染，暂停可避免 CPU 合成出现空白帧
+  player.pauseAll()
+}, { capture: true })   // 捕获阶段：早于 drag.js 的冒泡监听被拦之前执行
+
+// 窗口真的被移动了 —— 这是「拖拽」的可靠信号（系统发出，不依赖 DOM 鼠标事件）
+if (listen) {
+  listen('tauri://move', () => {
+    if (!drag) return
     drag.moved = true
-    // 拖拽期间暂停播放器：窗口高频移动时 macOS 会打断 WKWebView 的 rAF，
-    // 而播放器每帧靠 getImageData/putImageData 做 CPU 合成，中断会让 canvas 出现空白帧 → 闪烁。
-    // 暂停后 canvas 保留最后一帧静止画面，松手再恢复，动画不会切换也不会闪。
-    player.pauseAll()
-    if (invoke) invoke('drag_begin', { pet_ox: drag.ox, pet_oy: drag.oy }).catch(() => {})
-  }
-  drag.lastX = e.clientX
-  drag.lastY = e.clientY
-  if (invoke) invoke('drag_move', { dx, dy }).catch(() => {})
-})
-function endDrag(e) {
-  if (!drag || e.pointerId !== drag.id) return
-  const wasDrag = drag.moved
-  drag = null
-  try { hit.releasePointerCapture(e.pointerId) } catch (err) {}
-  if (wasDrag) {
-    // 只有展开状态才恢复播放；收起态保持暂停（setOpen(false) 本就暂停）
-    if (!document.body.classList.contains('closed')) player.resumeAll()
-  } else {
-    onPetClick()   // 没拖动 = 点击
-  }
+    // 每次移动重置防抖：停止 180ms 后认为拖拽结束，恢复动画并重设锚点
+    if (dragPauseTimer) clearTimeout(dragPauseTimer)
+    dragPauseTimer = setTimeout(() => {
+      const d = drag
+      drag = null
+      if (!document.body.classList.contains('closed')) player.resumeAll()
+      if (d && invoke) invoke('sync_anchor', { pet_ox: d.ox, pet_oy: d.oy }).catch(() => {})
+    }, 180)
+  }).catch(() => {})
 }
-hit.addEventListener('pointerup', endDrag)
-hit.addEventListener('pointercancel', e => {
-  if (drag && e.pointerId === drag.id) {
-    const wasDrag = drag.moved
+
+// mouseup：没发生移动就是点击 → 换台词；同时兜底恢复动画（防止 tauri://move 丢失）
+window.addEventListener('mouseup', e => {
+  if (!drag) return
+  const d = drag
+  const dist = Math.hypot(e.clientX - d.sx, e.clientY - d.sy)
+  if (!d.moved && dist < 5) {
     drag = null
-    if (wasDrag && !document.body.classList.contains('closed')) player.resumeAll()
+    if (dragPauseTimer) { clearTimeout(dragPauseTimer); dragPauseTimer = 0 }
+    if (!document.body.classList.contains('closed')) player.resumeAll()
+    onPetClick()   // 点击换台词
   }
-})
+  // 已判定为拖拽时什么都不做，交给 tauri://move 的防抖收尾
+}, true)
+
 
 // —— 快照 → 醉度/事件 ——
 let prev = null

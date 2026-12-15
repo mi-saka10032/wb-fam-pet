@@ -150,34 +150,6 @@ fn clamp_to_work_area(win: &WebviewWindow, x: f64, y: f64, pw: f64, ph: f64, sca
     (x.clamp(left, right.max(left)), y.clamp(top, bottom.max(top)))
 }
 
-/// 拖拽时用：把所有显示器工作区取并集来夹取。
-///
-/// 不能用单屏 clamp：两屏工作区之间有缝（这台机器上副屏右边界 0、主屏左边界 0，
-/// 各留 4*scale 的 pad 后变成 -8..4 的死区），窗口中心落进缝里时 monitor_at 找不到屏，
-/// 于是被旧屏的边界夹住，表现为「拖到主屏边缘就过不去」。
-/// 另外两屏 scale 不同（1.0 / 2.0），pad 用窗口自己的 scale 会不一致 —— 这里统一用 4px。
-fn clamp_to_all_screens(win: &WebviewWindow, x: f64, y: f64, pw: f64, ph: f64) -> (f64, f64) {
-    let Ok(mons) = win.available_monitors() else { return (x, y) };
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for m in &mons {
-        let wa = m.work_area();
-        min_x = min_x.min(wa.position.x as f64);
-        min_y = min_y.min(wa.position.y as f64);
-        max_x = max_x.max((wa.position.x + wa.size.width as i32) as f64);
-        max_y = max_y.max((wa.position.y + wa.size.height as i32) as f64);
-    }
-    if !min_x.is_finite() { return (x, y) }
-    let pad = 4.0;
-    let left = min_x + pad;
-    let top = min_y + pad;
-    let right = max_x - pw - pad;
-    let bottom = max_y - ph - pad;
-    (x.clamp(left, right.max(left)), y.clamp(top, bottom.max(top)))
-}
-
 /// 前端量好内容尺寸后调用：定窗口大小并定位。
 /// pet_ox/pet_oy：角色中心相对窗口左上角的逻辑偏移，用于「用户拖过之后保持角色不动」。
 #[tauri::command]
@@ -202,34 +174,14 @@ fn layout(app: AppHandle, window: WebviewWindow, edge: String, w: f64, h: f64, p
     }
 }
 
-/// 按下角色时：把角色当前的屏幕位置记成锚点，从这一刻起不再自动贴托盘。
-/// pet_ox/pet_oy 由前端给出（角色中心相对窗口左上角的逻辑偏移）。
+/// 原生拖拽（data-tauri-drag-region）结束后调用：按窗口当前位置重设角色锚点。
+/// 窗口已由系统移到新位置，直接读回来即可，不需要 delta。
 #[tauri::command]
-fn drag_begin(app: AppHandle, window: WebviewWindow, pet_ox: f64, pet_oy: f64) {
+fn sync_anchor(app: AppHandle, window: WebviewWindow, pet_ox: f64, pet_oy: f64) {
     if let Ok(pos) = window.outer_position() {
         let scale = window.scale_factor().unwrap_or(2.0);
         let anchor = (pos.x as f64 + pet_ox * scale, pos.y as f64 + pet_oy * scale);
         if let Ok(mut g) = app.state::<DragAnchor>().0.lock() { *g = Some(anchor); }
-    }
-}
-
-/// 拖拽过程中按增量移动窗口（dx/dy 是逻辑像素），锚点同步跟走。
-#[tauri::command]
-fn drag_move(app: AppHandle, window: WebviewWindow, dx: f64, dy: f64) {
-    let Ok(pos) = window.outer_position() else { return };
-    let Ok(size) = window.outer_size() else { return };
-    let scale = window.scale_factor().unwrap_or(2.0);
-    // 用所有屏的并集：允许从一个显示器拖到另一个，不被单屏边界卡住
-    let (x, y) = clamp_to_all_screens(&window,
-        pos.x as f64 + dx * scale, pos.y as f64 + dy * scale,
-        size.width as f64, size.height as f64);
-    let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
-    // 真正移动了多少（可能被工作区夹住），锚点只跟这么多，避免漂移
-    if let Ok(mut g) = app.state::<DragAnchor>().0.lock() {
-        if let Some(a) = g.as_mut() {
-            a.0 += x - pos.x as f64;
-            a.1 += y - pos.y as f64;
-        }
     }
 }
 
@@ -378,7 +330,7 @@ fn main() {
         .manage(Open(std::sync::atomic::AtomicBool::new(false)))
         .manage(DragAnchor(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
-            snapshot, refresh, layout, drag_begin, drag_move, reset_position,
+            snapshot, refresh, layout, sync_anchor, reset_position,
             current_edge, hide_panel, is_open, quit_app, dump, selftest
         ])
         .setup(|app| {
