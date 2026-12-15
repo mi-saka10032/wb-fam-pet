@@ -31,7 +31,8 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
   object-fit: contain; pointer-events: none; }
 #petwrap.flip #stage { transform: scaleX(-1); }
 #hit { position: absolute; left: 50%; bottom: 0; width: 120px; height: 165px; transform: translateX(-50%);
-  cursor: pointer; }
+  cursor: grab; touch-action: none; }         /* 按住可拖拽；touch-action:none 防止触控板手势抢事件 */
+#hit:active { cursor: grabbing; }
 
 /* ——— 卡片 ——— */
 #bubble { position: relative; flex: 0 0 auto; width: 336px; color: #f7e9f0; transform-origin: 50% 100%; }

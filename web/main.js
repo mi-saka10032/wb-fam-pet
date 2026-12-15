@@ -230,9 +230,13 @@ bubbleEl.addEventListener('click', e => {
   if (a === 'close') invoke('hide_panel')
 })
 
-// —— 点她 ——
+// —— 点她 / 拖她 ——
+// 按住角色拖动窗口；按下到抬起位移小于阈值算「点击」（换台词+动作），否则算拖拽。
+// 原来的 click 监听拆成 pointer 手势，避免拖拽结束浏览器又补一个 click 导致误触。
+const hit = document.getElementById('hit')
 let lastClickAt = 0
-document.getElementById('hit').addEventListener('click', () => {
+
+function onPetClick() {
   const now = Date.now()
   if (now - lastClickAt < 260) return   // 上游的连点去抖
   lastClickAt = now
@@ -240,7 +244,7 @@ document.getElementById('hit').addEventListener('click', () => {
   // 点一次：亮出卡片并重新开始 10 秒计时（每次点击都续期）
   revealCard()
   if (machine.getBase() === 'idle' && percent != null && percent > 60) {
-    // >60% 待机点击：上游会播 Standby_C01 并蠕动到另一侧；窗口固定在图标下方，这里只播动作
+    // >60% 待机点击：上游会播 Standby_C01 并蠕动到另一侧
     machine.fire('interact')
     say('interact', { force: true, always: true })
     return
@@ -253,6 +257,54 @@ document.getElementById('hit').addEventListener('click', () => {
   }
   machine.fire('interact')
   say('interact', { force: true, always: true })
+}
+
+// 自检钩子原本用 hit.click() 触发，改为调用统一的处理函数
+window.__click = onPetClick
+// 托盘「回到菜单栏图标旁」会清掉锚点后调它，重新贴合
+window.__refit = () => fit()
+
+let drag = null
+hit.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return          // 只响应左键
+  e.preventDefault()
+  // 捕获指针，拖出元素范围也能继续跟随；某些合成事件不支持，失败不影响拖拽
+  try { hit.setPointerCapture(e.pointerId) } catch (err) {}
+  const wrap = document.getElementById('petwrap').getBoundingClientRect()
+  drag = {
+    id: e.pointerId,
+    sx: e.clientX, sy: e.clientY,
+    lastX: e.clientX, lastY: e.clientY,
+    moved: false,
+    // 角色中心相对窗口左上角的偏移（逻辑像素 = CSS 像素）
+    ox: wrap.left + wrap.width / 2,
+    oy: wrap.top + wrap.height / 2,
+  }
+})
+hit.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return
+  const dx = e.clientX - drag.lastX
+  const dy = e.clientY - drag.lastY
+  const total = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy)
+  if (!drag.moved && total < 5) return  // 5px 阈值：手抖不算拖拽
+  if (!drag.moved) {
+    drag.moved = true
+    if (invoke) invoke('drag_begin', { pet_ox: drag.ox, pet_oy: drag.oy }).catch(() => {})
+  }
+  drag.lastX = e.clientX
+  drag.lastY = e.clientY
+  if (invoke) invoke('drag_move', { dx, dy }).catch(() => {})
+})
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return
+  const wasDrag = drag.moved
+  drag = null
+  try { hit.releasePointerCapture(e.pointerId) } catch (err) {}
+  if (!wasDrag) onPetClick()   // 没拖动 = 点击
+}
+hit.addEventListener('pointerup', endDrag)
+hit.addEventListener('pointercancel', e => {
+  if (drag && e.pointerId === drag.id) drag = null
 })
 
 // —— 快照 → 醉度/事件 ——
@@ -332,7 +384,12 @@ function measureAndLayout() {
   const w = vertical ? Math.max(cardW, petBox) : cardW + petBox + gap
   const h = vertical ? cardH + petBox + gap : Math.max(cardH, petBox)
   // 多留几个像素给卡片 -0.7° 倾斜与尾巴，避免被窗口裁掉
-  invoke('layout', { edge, w: Math.ceil(w) + 6, h: Math.ceil(h) + 14 }).catch(() => {})
+  // pet_ox/pet_oy：角色中心相对窗口左上角的偏移（逻辑像素），
+  // 供 Rust 在「用户拖过之后」按角色位置反推窗口位置
+  const wrapRect = document.getElementById('petwrap').getBoundingClientRect()
+  const pet_ox = wrapRect.left + wrapRect.width / 2
+  const pet_oy = wrapRect.top + wrapRect.height / 2
+  invoke('layout', { edge, w: Math.ceil(w) + 6, h: Math.ceil(h) + 14, pet_ox, pet_oy }).catch(() => {})
 }
 
 // 卡片尺寸一变（换台词换行、字号、设置面板显隐）就重新贴合，避免底部被窗口裁掉
@@ -376,7 +433,6 @@ window.__snapErr = () => ({ ok: !!snap && snap.ok, err: snap ? snap.error : null
 window.__openSettings = () => openPanel(true)
 window.__closeSettings = () => openPanel(false)
 window.__linesCount = Object.keys(LINES).length
-window.__click = () => document.getElementById('hit').click()
 window.__setOpen = (v) => setOpen(!!v)
 // 自检：连续点三次，看每次的台词是否都变；再模拟一次上下文压缩，看是否播 puke
 window.__testClick = () => new Promise(res => {
@@ -385,7 +441,7 @@ window.__testClick = () => new Promise(res => {
   const step = () => {
     if (i >= 3) { res(out.join(' | ')); return }
     i++
-    document.getElementById('hit').click()
+    onPetClick()
     setTimeout(() => {
       out.push(document.querySelector('[data-role=text]').textContent.slice(0, 12) +
         '[' + Array.from(document.querySelectorAll('video')).map(v => (v.currentSrc || '').split('/').pop()).join(',') + ']')

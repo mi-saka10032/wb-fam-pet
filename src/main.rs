@@ -30,6 +30,10 @@ const GAP: f64 = 6.0; // 窗口顶边离菜单栏的距离（逻辑像素）
 struct Shared(Arc<Mutex<workbuddy::Snapshot>>);
 /// 最近一次托盘图标的位置；窗口高度变化后用它重新对齐
 struct Anchor(Mutex<Option<Rect>>);
+/// 用户拖拽后锁定的「角色中心」屏幕坐标（物理像素）。
+/// None = 跟着托盘图标自动定位；Some = 用户自己摆过位置，
+/// 之后窗口尺寸变化（卡片显隐）时保持角色留在这里。
+struct DragAnchor(Mutex<Option<(f64, f64)>>);
 /// 看板是否展开。注意不能用 window.is_visible()：我们从不真正 hide 窗口（见 set_visible）
 struct Open(std::sync::atomic::AtomicBool);
 
@@ -132,15 +136,78 @@ fn place(win: &WebviewWindow, rect: &Rect, edge: &str, w: f64, h: f64) {
     let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
-/// 前端量好内容尺寸后调用：定窗口大小并重新贴到图标外侧
+/// 把窗口夹到（角色所在）屏幕的工作区内，避免拖到任务栏/菜单栏底下。
+fn clamp_to_work_area(win: &WebviewWindow, x: f64, y: f64, pw: f64, ph: f64, scale: f64) -> (f64, f64) {
+    let m = monitor_at(win, x + pw / 2.0, y + ph / 2.0)
+        .or_else(|| win.current_monitor().ok().flatten());
+    let Some(m) = m else { return (x, y) };
+    let wa = m.work_area();
+    let pad = 4.0 * scale;
+    let left = wa.position.x as f64 + pad;
+    let top = wa.position.y as f64 + pad;
+    let right = (wa.position.x + wa.size.width as i32) as f64 - pw - pad;
+    let bottom = (wa.position.y + wa.size.height as i32) as f64 - ph - pad;
+    (x.clamp(left, right.max(left)), y.clamp(top, bottom.max(top)))
+}
+
+/// 前端量好内容尺寸后调用：定窗口大小并定位。
+/// pet_ox/pet_oy：角色中心相对窗口左上角的逻辑偏移，用于「用户拖过之后保持角色不动」。
 #[tauri::command]
-fn layout(app: AppHandle, window: WebviewWindow, edge: String, w: f64, h: f64) {
+fn layout(app: AppHandle, window: WebviewWindow, edge: String, w: f64, h: f64, pet_ox: f64, pet_oy: f64) {
     let w = w.clamp(200.0, 1200.0).ceil();
     let h = h.clamp(120.0, 1200.0).ceil();
     let _ = window.set_size(LogicalSize::new(w, h));
+    let scale = window.scale_factor().unwrap_or(2.0);
+
+    // 用户拖过：让角色中心留在记住的屏幕位置，窗口其余部分（卡片）随尺寸变化伸缩
+    if let Some((ax, ay)) = app.state::<DragAnchor>().0.lock().ok().and_then(|g| *g) {
+        let x = ax - pet_ox * scale;
+        let y = ay - pet_oy * scale;
+        let (x, y) = clamp_to_work_area(&window, x, y, w * scale, h * scale, scale);
+        let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        return;
+    }
+
+    // 没拖过：仍按托盘图标自动贴
     if let Some(r) = app.state::<Anchor>().0.lock().ok().and_then(|g| *g) {
         place(&window, &r, &edge, w, h);
     }
+}
+
+/// 按下角色时：把角色当前的屏幕位置记成锚点，从这一刻起不再自动贴托盘。
+/// pet_ox/pet_oy 由前端给出（角色中心相对窗口左上角的逻辑偏移）。
+#[tauri::command]
+fn drag_begin(app: AppHandle, window: WebviewWindow, pet_ox: f64, pet_oy: f64) {
+    if let Ok(pos) = window.outer_position() {
+        let scale = window.scale_factor().unwrap_or(2.0);
+        let anchor = (pos.x as f64 + pet_ox * scale, pos.y as f64 + pet_oy * scale);
+        if let Ok(mut g) = app.state::<DragAnchor>().0.lock() { *g = Some(anchor); }
+    }
+}
+
+/// 拖拽过程中按增量移动窗口（dx/dy 是逻辑像素），锚点同步跟走。
+#[tauri::command]
+fn drag_move(app: AppHandle, window: WebviewWindow, dx: f64, dy: f64) {
+    let Ok(pos) = window.outer_position() else { return };
+    let Ok(size) = window.outer_size() else { return };
+    let scale = window.scale_factor().unwrap_or(2.0);
+    let (x, y) = clamp_to_work_area(&window,
+        pos.x as f64 + dx * scale, pos.y as f64 + dy * scale,
+        size.width as f64, size.height as f64, scale);
+    let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    // 真正移动了多少（可能被工作区夹住），锚点只跟这么多，避免漂移
+    if let Ok(mut g) = app.state::<DragAnchor>().0.lock() {
+        if let Some(a) = g.as_mut() {
+            a.0 += x - pos.x as f64;
+            a.1 += y - pos.y as f64;
+        }
+    }
+}
+
+/// 恢复自动跟随托盘（设置里若以后加「归位」按钮可用；现在也供双击托盘时归位）
+#[tauri::command]
+fn reset_position(app: AppHandle) {
+    if let Ok(mut g) = app.state::<DragAnchor>().0.lock() { *g = None; }
 }
 
 /// 展开/收起看板。
@@ -280,8 +347,10 @@ fn main() {
         .manage(Shared(Arc::new(Mutex::new(workbuddy::Snapshot::default()))))
         .manage(Anchor(Mutex::new(None)))
         .manage(Open(std::sync::atomic::AtomicBool::new(false)))
+        .manage(DragAnchor(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
-            snapshot, refresh, layout, current_edge, hide_panel, is_open, quit_app, dump, selftest
+            snapshot, refresh, layout, drag_begin, drag_move, reset_position,
+            current_edge, hide_panel, is_open, quit_app, dump, selftest
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -308,9 +377,10 @@ fn main() {
 
             // —— 托盘 ——
             let toggle_item = MenuItem::with_id(app, "toggle", "显示 / 收起看板", true, None::<&str>)?;
+            let home_item = MenuItem::with_id(app, "home", "回到菜单栏图标旁", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&toggle_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(app, &[&toggle_item, &home_item, &sep, &quit_item])?;
             let tray = TrayIconBuilder::with_id(TRAY_ID)
                 .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
                 .tooltip("梵·醺儿")
@@ -331,6 +401,11 @@ fn main() {
                 })
                 .on_menu_event(|app, e| match e.id().as_ref() {
                     "toggle" => toggle(app, None),
+                    "home" => {
+                        // 清掉拖拽锚点，让前端下一次 fit 把窗口贴回托盘图标
+                        reset_position(app.clone());
+                        if let Some(win) = app.get_webview_window(LABEL) { let _ = win.eval("window.__refit && window.__refit()"); }
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
