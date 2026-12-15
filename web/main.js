@@ -289,6 +289,10 @@ hit.addEventListener('pointermove', e => {
   if (!drag.moved && total < 5) return  // 5px 阈值：手抖不算拖拽
   if (!drag.moved) {
     drag.moved = true
+    // 拖拽期间暂停播放器：窗口高频移动时 macOS 会打断 WKWebView 的 rAF，
+    // 而播放器每帧靠 getImageData/putImageData 做 CPU 合成，中断会让 canvas 出现空白帧 → 闪烁。
+    // 暂停后 canvas 保留最后一帧静止画面，松手再恢复，动画不会切换也不会闪。
+    player.pauseAll()
     if (invoke) invoke('drag_begin', { pet_ox: drag.ox, pet_oy: drag.oy }).catch(() => {})
   }
   drag.lastX = e.clientX
@@ -300,11 +304,20 @@ function endDrag(e) {
   const wasDrag = drag.moved
   drag = null
   try { hit.releasePointerCapture(e.pointerId) } catch (err) {}
-  if (!wasDrag) onPetClick()   // 没拖动 = 点击
+  if (wasDrag) {
+    // 只有展开状态才恢复播放；收起态保持暂停（setOpen(false) 本就暂停）
+    if (!document.body.classList.contains('closed')) player.resumeAll()
+  } else {
+    onPetClick()   // 没拖动 = 点击
+  }
 }
 hit.addEventListener('pointerup', endDrag)
 hit.addEventListener('pointercancel', e => {
-  if (drag && e.pointerId === drag.id) drag = null
+  if (drag && e.pointerId === drag.id) {
+    const wasDrag = drag.moved
+    drag = null
+    if (wasDrag && !document.body.classList.contains('closed')) player.resumeAll()
+  }
 })
 
 // —— 快照 → 醉度/事件 ——
