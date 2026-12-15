@@ -10,8 +10,10 @@
 // Windows 发布版不带控制台窗口；否则双击 exe 会先弹一个黑框
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod cursor;
 mod workbuddy;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
@@ -28,6 +30,13 @@ const WIN_W: f64 = 360.0;
 const GAP: f64 = 6.0; // 窗口顶边离菜单栏的距离（逻辑像素）
 
 struct Shared(Arc<Mutex<workbuddy::Snapshot>>);
+/// 当前跟随的宿主。设置面板可切，选择写在应用配置目录里，重启还在。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    WorkBuddy,
+    Cursor,
+}
+struct HostSource(Mutex<Host>);
 /// 最近一次托盘图标的位置；窗口高度变化后用它重新对齐
 struct Anchor(Mutex<Option<Rect>>);
 /// 用户拖拽后锁定的「角色中心」屏幕坐标（物理像素）。
@@ -229,6 +238,54 @@ fn current_edge(app: AppHandle, window: WebviewWindow) -> String {
     "top".into()
 }
 
+fn host_name(host: Host) -> &'static str {
+    match host {
+        Host::WorkBuddy => "workbuddy",
+        Host::Cursor => "cursor",
+    }
+}
+
+fn parse_host(s: &str) -> Host {
+    if s.trim().eq_ignore_ascii_case("cursor") { Host::Cursor } else { Host::WorkBuddy }
+}
+
+/// 数据源选择。不走 tauri 的 app_config_dir，避免还没建窗口时路径接口没就绪。
+fn host_file() -> PathBuf {
+    let base = if cfg!(target_os = "windows") {
+        std::env::var("APPDATA").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+            workbuddy::home_dir().unwrap_or_else(|| PathBuf::from(".")).join("AppData").join("Roaming")
+        })
+    } else if cfg!(target_os = "macos") {
+        workbuddy::home_dir().unwrap_or_else(|| PathBuf::from(".")).join("Library").join("Application Support")
+    } else {
+        std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+            workbuddy::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config")
+        })
+    };
+    base.join("com.misakayu.wbpet").join("source")
+}
+
+fn load_host() -> Host {
+    parse_host(&std::fs::read_to_string(host_file()).unwrap_or_default())
+}
+
+fn save_host(host: Host) {
+    let path = host_file();
+    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(path, host_name(host));
+}
+
+fn current_host(app: &AppHandle) -> Host {
+    app.state::<HostSource>().0.lock().map(|g| *g).unwrap_or(Host::WorkBuddy)
+}
+
+fn read_host(host: Host) -> workbuddy::Snapshot {
+    match host {
+        Host::WorkBuddy => workbuddy::read_snapshot(),
+        Host::Cursor => cursor::read_snapshot(),
+    }
+}
+
 #[tauri::command]
 fn snapshot(state: tauri::State<'_, Shared>) -> workbuddy::Snapshot {
     state.0.lock().map(|s| s.clone()).unwrap_or_default()
@@ -236,7 +293,22 @@ fn snapshot(state: tauri::State<'_, Shared>) -> workbuddy::Snapshot {
 
 #[tauri::command]
 fn refresh(app: AppHandle) -> workbuddy::Snapshot {
-    let s = workbuddy::read_snapshot();
+    let s = read_host(current_host(&app));
+    publish(&app, s.clone());
+    s
+}
+
+#[tauri::command]
+fn get_source(app: AppHandle) -> String {
+    host_name(current_host(&app)).to_string()
+}
+
+#[tauri::command]
+fn set_source(app: AppHandle, source: String) -> workbuddy::Snapshot {
+    let host = parse_host(&source);
+    if let Ok(mut g) = app.state::<HostSource>().0.lock() { *g = host; }
+    save_host(host);
+    let s = read_host(host);
     publish(&app, s.clone());
     s
 }
@@ -272,12 +344,17 @@ fn diagnose(app: &AppHandle) {
     let mut out = String::new();
     out.push_str(&format!("os            = {}\n", std::env::consts::OS));
     out.push_str(&format!("arch          = {}\n", std::env::consts::ARCH));
+    out.push_str(&format!("source        = {}\n", host_name(current_host(app))));
     out.push_str(&format!("config_dir    = {}\n", workbuddy::config_dir().display()));
     let db = workbuddy::db_path();
     out.push_str(&format!("db_path       = {} (exists={})\n", db.display(), db.exists()));
+    out.push_str("cursor_db:\n");
+    for p in cursor::db_candidates() {
+        out.push_str(&format!("  {} (exists={})\n", p.display(), p.exists()));
+    }
     out.push_str(&format!("user          = {}\n", workbuddy::user_name()));
 
-    let snap = workbuddy::read_snapshot();
+    let snap = read_host(current_host(app));
     out.push_str(&format!("snapshot.ok   = {}\n", snap.ok));
     out.push_str(&format!("snapshot.err  = {:?}\n", snap.error));
     out.push_str(&format!("context_pct   = {:?}\n", snap.context_percent));
@@ -326,11 +403,12 @@ fn main() {
             set_visible(app, true);
         }))
         .manage(Shared(Arc::new(Mutex::new(workbuddy::Snapshot::default()))))
+        .manage(HostSource(Mutex::new(load_host())))
         .manage(Anchor(Mutex::new(None)))
         .manage(Open(std::sync::atomic::AtomicBool::new(false)))
         .manage(DragAnchor(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
-            snapshot, refresh, layout, sync_anchor, reset_position,
+            snapshot, refresh, get_source, set_source, layout, sync_anchor, reset_position,
             current_edge, hide_panel, is_open, quit_app, dump, selftest
         ])
         .setup(|app| {
@@ -420,7 +498,7 @@ fn main() {
             // —— 轮询 ——
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
-                publish(&handle, workbuddy::read_snapshot());
+                publish(&handle, read_host(current_host(&handle)));
                 std::thread::sleep(Duration::from_millis(1000));
             });
 

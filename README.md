@@ -26,7 +26,9 @@
 
 ## 它现在跟随什么
 
-只读 `~/.workbuddy/workbuddy.db`，每秒一次：
+设置里可在 **WorkBuddy** 和 **Cursor** 之间手动切换，选择记在本机，重启还在。默认仍是 WorkBuddy。
+
+WorkBuddy 只读 `~/.workbuddy/workbuddy.db`，每秒一次：
 
 | 数据 | 字段 | 用途 |
 |---|---|---|
@@ -38,7 +40,11 @@
 
 醉度分档（与上游一致）：0–14 清醒 / 15–29 微醺 / 30–60 上头 / 61–79 烂醉 / 80–100 狂醉。
 
-**拿不到的信号**：工具调用成功/失败、上下文压缩次数、单轮结束。WorkBuddy 不对外暴露这些，只能用可用字段推：
+Cursor 只读本机 `state.vscdb`（`composerHeaders` + `cursorDiskKV` 里的 `composerData`），同样每秒一次。上下文占比、token 窗口、是否正在生成，都能对上醉度、喝酒、压缩和思考/干杯。
+
+**对不上的数**：看板「今日」在 WorkBuddy 是 `credit_json` 汇总的额度。Cursor 的请求额度 / 美元消耗在云端账单里，本地库的 `usageData` 是空的，没有可汇总的 Credits。切到 Cursor 时「今日」显示 `—`，不拿上下文 token 冒充额度。
+
+**拿不到的信号**：工具调用成功/失败、上下文压缩次数、单轮结束。两边都不对外暴露这些，只能用可用字段推：
 | 上下文占比回落 ≥2 个点，或 token 掉 ≥3 万 | 当作发生压缩，播 puke / puke_b 并说压缩台词 |
 - 占比上涨 ≥1.5 个点 → 当作喝了酒
 - `status` 从 running 变空闲 → 当作一轮结束，播干杯
@@ -64,7 +70,15 @@ node scripts/build-assets.mjs ../dsh-fam-pet/assets/pet assets/video
 3. macOS / Linux：`$HOME/.workbuddy`
 4. 兜底：`%HOMEDRIVE%%HOMEPATH%\.workbuddy`
 
-用户名依次取 `USER` / `USERNAME` / `LOGNAME`。
+`src/cursor.rs` 的数据库路径，命中第一个存在的文件：
+
+1. `CURSOR_STATE_DB`（直接指向 `state.vscdb`）
+2. `CURSOR_DATA_DIR` 下面的 `User/globalStorage/state.vscdb`
+3. macOS：`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`，其次 `Cursor - Insiders`
+4. Windows：`%APPDATA%\Cursor\User\globalStorage\state.vscdb`（没有 `APPDATA` 时用 `%USERPROFILE%\AppData\Roaming\Cursor\...`），其次 `Cursor - Insiders`
+5. Linux：`$XDG_CONFIG_HOME/Cursor/User/globalStorage/state.vscdb`，否则 `~/.config/Cursor/...`
+
+用户名依次取 `USER` / `USERNAME` / `LOGNAME`。数据源选择写在应用配置目录 `com.misakayu.wbpet/source`（macOS 在 `~/Library/Application Support/`，Windows 在 `%APPDATA%`）。
 
 ### 表结构自检
 

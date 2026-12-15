@@ -29,7 +29,7 @@
       <div class="text" data-role="text">……</div>
       <div class="meter" title="醉度 = 当前激活会话的上下文使用量（%）"><i data-role="meter"></i></div>
       <div class="foot">
-        <b>今日</b><span data-role="today">—</span>
+        <b>今日</b><span data-role="today" title="">—</span>
         <b>上下文</b><span data-role="tokens">—</span>
         <b>醉度</b><span data-role="pct">—</span>
       </div>
@@ -39,6 +39,9 @@
   <!-- 设置面板：沿用上游 panel.js -->
   <div id="panel" hidden>
     <h4>梵·醺儿<em data-role="suffix">WorkBuddy</em></h4>
+    <div class="row"><label>数据源</label><span class="seg" data-seg="source">
+      <button data-val="workbuddy">WorkBuddy</button><button data-val="cursor">Cursor</button>
+    </span></div>
     <div class="row"><label>大小</label><input type="range" data-set="size" min="50" max="220" step="5"><output data-out="size">100%</output></div>
     <div class="row"><label>透明度</label><input type="range" data-set="opacity" min="30" max="100" step="5"><output data-out="opacity">100%</output></div>
     <div class="row"><label>气泡大小</label><input type="range" data-set="bubbleScale" min="70" max="160" step="5"><output data-out="bubbleScale">100%</output></div>

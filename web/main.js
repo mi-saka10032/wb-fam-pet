@@ -116,7 +116,7 @@ function revealCard() {
     hideBubble()
     bubbleEl.style.display = 'none'
     fit()   // 卡片收起后窗口收缩到只剩动画，避免透明死区
-  }, 10000)
+  }, 5000)
   fit()
 }
 
@@ -129,9 +129,12 @@ function showCard(on) {
   fit()
 }
 
-/** 报账：上游的「报账」按钮；这里报今日消耗与当前上下文 */
+/** 报账：WorkBuddy 报今日 Credits；Cursor 本地没有额度，只报上下文 */
 function bill() {
-  const c = snap && snap.ok ? '今日 ' + fmtC(snap.today_credit) + ' Credits，上下文 ' + (percent == null ? '—' : percent.toFixed(1) + '%') : '还没连上 WorkBuddy 的账本呢，亲爱的。'
+  let c
+  if (!snap || !snap.ok) c = '还没连上账本呢，亲爱的。'
+  else if (snap.source === 'cursor') c = '上下文 ' + (percent == null ? '—' : percent.toFixed(1) + '%') + '。额度在 Cursor 云端，这边对不上。'
+  else c = '今日 ' + fmtC(snap.today_credit) + ' Credits，上下文 ' + (percent == null ? '—' : percent.toFixed(1) + '%')
   showBubble(c, { durationMs: 9000 })
   sfx.play('pop')
 }
@@ -145,12 +148,28 @@ function statusTag() {
 const fmtC = n => (Number(n) || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const fmtK = n => n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : (n / 1e3).toFixed(1) + 'k'
 
+function sourceLabel(name) {
+  return name === 'cursor' ? 'Cursor' : 'WorkBuddy'
+}
+
 function renderBubble() {
   $('tag').textContent = statusTag()
   $('meter').style.width = clamp(percent == null ? 0 : percent, 0, 100).toFixed(1) + '%'
-  $('today').textContent = snap ? fmtC(snap.today_credit) + ' Credits' : '—'
+  const today = $('today')
+  if (snap && snap.credits_known) {
+    today.textContent = fmtC(snap.today_credit) + ' Credits'
+    today.title = ''
+  } else if (snap && snap.source === 'cursor') {
+    today.textContent = '—'
+    today.title = 'Cursor 的额度在云端，本地数据库里没有这笔账'
+  } else {
+    today.textContent = snap ? fmtC(snap.today_credit) + ' Credits' : '—'
+    today.title = ''
+  }
   $('tokens').textContent = snap && snap.ok ? fmtK(snap.used_tokens) + ' / ' + fmtK(snap.window_tokens) : '—'
   $('pct').textContent = percent == null ? '—' : percent.toFixed(0) + '%'
+  const suf = document.querySelector('[data-role=suffix]')
+  if (suf) suf.textContent = sourceLabel(snap && snap.source ? snap.source : settings.source)
 }
 
 // —— 设置应用（大小 / 透明度 / 气泡大小 / 镜像）——
@@ -167,6 +186,8 @@ function applySettings() {
     : settings.mirror === 'never' ? false
     : (snap && snap.on_right === true)
   document.getElementById('petwrap').classList.toggle('flip', flip)
+  const suf = document.querySelector('[data-role=suffix]')
+  if (suf) suf.textContent = sourceLabel(settings.source)
   const p = document.getElementById('panel')
   if (p && !p.hidden) syncPanel()
   fit()
@@ -187,6 +208,10 @@ function syncPanel() {
   p.querySelector('[data-set=sound]').checked = !!settings.sound
   p.querySelectorAll('[data-seg=mirror] button').forEach(b => {
     b.setAttribute('data-on', b.getAttribute('data-val') === settings.mirror ? '1' : '0')
+  })
+  const src = settings.source === 'cursor' ? 'cursor' : 'workbuddy'
+  p.querySelectorAll('[data-seg=source] button').forEach(b => {
+    b.setAttribute('data-on', b.getAttribute('data-val') === src ? '1' : '0')
   })
 }
 function openPanel(open) {
@@ -211,6 +236,14 @@ document.getElementById('panel').addEventListener('input', e => {
   applySettings()
 })
 document.getElementById('panel').addEventListener('click', e => {
+  const srcBtn = e.target.closest && e.target.closest('[data-seg=source] button')
+  if (srcBtn) {
+    settings.source = srcBtn.getAttribute('data-val') === 'cursor' ? 'cursor' : 'workbuddy'
+    saveSettings()
+    applySettings()
+    if (invoke) invoke('set_source', { source: settings.source }).then(s => apply(s)).catch(e => console.warn('[wbpet] set_source', e))
+    return
+  }
   const seg = e.target.closest && e.target.closest('[data-seg=mirror] button')
   if (seg) { settings.mirror = seg.getAttribute('data-val'); saveSettings(); applySettings(); return }
   const act = e.target.closest && e.target.closest('[data-act]')
@@ -327,6 +360,11 @@ function apply(s) {
   level = drunkLevel(percent == null ? 0 : percent)
   renderBubble()
 
+  if (prev && prev.source && s.source && prev.source !== s.source) {
+    machine.setBase(s.running ? 'think' : 'idle')
+    prev = s
+    return
+  }
   if (!prev || !prev.ok || !s.ok) { prev = s; return }
   const p0 = prev.context_percent || 0, p1 = s.context_percent || 0
   if (s.session_id !== prev.session_id) {
@@ -500,7 +538,11 @@ document.body.classList.toggle('no-bubble', !settings.bubble)
 applySettings()
 renderBubble()
 if (invoke) {
-  apply(await invoke('snapshot'))
+  const src = settings.source === 'cursor' ? 'cursor' : 'workbuddy'
+  let initial
+  try { initial = await invoke('set_source', { source: src }) }
+  catch (e) { initial = await invoke('snapshot') }
+  apply(initial)
   if (listen) {
     // 自检时屏蔽真实轮询，避免测试数据被真实快照打断
     await listen('pet://state', e => { if (!window.__testMode) apply(e.payload) })
@@ -528,7 +570,7 @@ if (invoke) {
     waitOpen()
   }
 } else {
-  apply({ ok: true, fetched_at: Date.now(), title: '设计稿预览会话', running: true, context_percent: 47.5,
+  apply({ ok: true, source: 'workbuddy', credits_known: true, fetched_at: Date.now(), title: '设计稿预览会话', running: true, context_percent: 47.5,
     used_tokens: 475000, window_tokens: 1000000, level: 2, today_credit: 96.03, on_right: false })
   setOpen(true)
 }

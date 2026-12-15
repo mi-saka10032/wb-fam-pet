@@ -29,6 +29,7 @@ export function drunkLevel(percent) {
 export const clamp = (n, lo, hi) => (n < lo ? lo : n > hi ? hi : n)
 
 export const SETTINGS_DEFAULTS = Object.freeze({
+  source: 'workbuddy',
   mirror: 'auto',
   size: 1,
   bubble: true,
@@ -42,6 +43,7 @@ export function normalizeSettings(raw, base) {
   const out = { ...(base || SETTINGS_DEFAULTS) }
   if (!raw || typeof raw !== 'object') return out
   if (raw.mirror === 'auto' || raw.mirror === 'always' || raw.mirror === 'never') out.mirror = raw.mirror
+  if (raw.source === 'cursor' || raw.source === 'workbuddy') out.source = raw.source
   const size = Number(raw.size)
   if (Number.isFinite(size)) out.size = clamp(size, SIZE_MIN, SIZE_MAX)
   const scale = Number(raw.bubbleScale)

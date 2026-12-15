@@ -46,6 +46,10 @@ pub struct Snapshot {
     pub idle_ms: i64,
     /// 窗口是否在屏幕右半边（镜像 auto 用）
     pub on_right: bool,
+    /// "workbuddy" 或 "cursor"。前端用它避免切换数据源时把两边的差值当成压缩。
+    pub source: String,
+    /// 今日/本月额度是否来自本地账本。Cursor 的额度在云端，本地库没有这笔数。
+    pub credits_known: bool,
     pub sessions: Vec<SessionRow>,
 }
 
@@ -62,7 +66,7 @@ pub fn config_dir() -> PathBuf {
     home.join(".workbuddy")
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     // Windows 上 HOME 通常不存在（除非在 Git Bash 里），要退回 USERPROFILE
     for key in ["HOME", "USERPROFILE"] {
         if let Ok(v) = std::env::var(key) {
@@ -152,6 +156,7 @@ pub fn read_snapshot() -> Snapshot {
     let mut snap = Snapshot {
         user: user_name(),
         fetched_at: now_ms(),
+        source: "workbuddy".into(),
         ..Default::default()
     };
     let conn = match Connection::open_with_flags(db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY) {
@@ -163,6 +168,7 @@ pub fn read_snapshot() -> Snapshot {
         snap.error = Some(msg);
         return snap;
     }
+    snap.credits_known = true;
 
     // 本地时区的今天/本月起点（毫秒），交给 SQLite 算，省得自己处理时区
     let (day0, month0): (i64, i64) = conn
