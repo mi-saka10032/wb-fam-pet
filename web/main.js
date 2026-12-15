@@ -298,7 +298,7 @@ if (listen) {
       const d = drag
       drag = null
       if (!document.body.classList.contains('closed')) player.resumeAll()
-      if (d && invoke) invoke('sync_anchor', { pet_ox: d.ox, pet_oy: d.oy }).catch(() => {})
+      if (d && invoke) invoke('sync_anchor', { petOx: d.ox, petOy: d.oy }).catch(e => console.warn('[wbpet] sync_anchor', e))
     }, 180)
   }).catch(() => {})
 }
